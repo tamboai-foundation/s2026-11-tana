@@ -7,6 +7,7 @@ import ai.tambo.foundation.ngoma.models.Message
 import ai.tambo.foundation.ngoma.models.Post
 import ai.tambo.foundation.ngoma.models.Comment
 import ai.tambo.foundation.ngoma.models.Like
+import ai.tambo.foundation.ngoma.models.CommentLike
 import ai.tambo.tmodeler.db.Tdb
 import ai.tambo.tmodeler.extension.synchronization.core.TServerConfigBase
 import ai.tambo.tmodeler.modeler.TModeler
@@ -14,7 +15,7 @@ import java.io.File
 
 object NGomaTm {
     // Incrémenter pour repartir d'une base vide.
-    const val DB_VERSION = 2
+    const val DB_VERSION = 3
 
     fun start() {
         File("./data/").mkdirs()
@@ -34,5 +35,6 @@ object NGomaTm {
         Post.tms.commit()
         Comment.tms.commit()
         Like.tms.commit()
+        CommentLike.tms.commit()
     }
 }

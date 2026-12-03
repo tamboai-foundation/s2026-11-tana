@@ -6,6 +6,7 @@ import ai.tambo.tmodeler.field.advanced.ModelField
 import ai.tambo.tmodeler.model.TModel
 import ai.tambo.tmodeler.model.TMignore
 import ai.tambo.tmodeler.ms.Tms
+import ai.tambo.tmodeler.field.advanced.BoolField
 
 class Comment : TModel<Comment>() {
     var post      = ModelField(Post::class)
@@ -17,6 +18,14 @@ class Comment : TModel<Comment>() {
     @TMignore var author_    by author
     @TMignore var content_   by content
     @TMignore var createdAt_ by createdAt
+
+    var parentId = IntField().default(0)         // 0 = commentaire principal
+    var edited   = BoolField().default(false)
+    var deleted  = BoolField().default(false)
+
+    @TMignore var parentId_ by parentId
+    @TMignore var edited_   by edited
+    @TMignore var deleted_  by deleted
 
     companion object { val tms by lazy { Tms(Comment::class) } }
 }
