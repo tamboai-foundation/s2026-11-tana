@@ -1,6 +1,8 @@
 package ai.tambo.foundation.ngoma
 
 import ai.tambo.foundation.ngoma.models.Note
+import ai.tambo.foundation.ngoma.models.SessionModel   // NOUVEAU
+import ai.tambo.foundation.ngoma.models.UserModel      // NOUVEAU
 import ai.tambo.tmodeler.db.Tdb
 import ai.tambo.tmodeler.extension.synchronization.core.TServerConfigBase
 import ai.tambo.tmodeler.modeler.TModeler
@@ -8,7 +10,7 @@ import java.io.File
 
 object NGomaTm {
     // Incrémenter pour repartir d'une base vide.
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2   // NOUVEAU : était 1
 
     fun start() {
         File("./data/").mkdirs()
@@ -22,5 +24,7 @@ object NGomaTm {
                 .start()!!
         )
         Note.tms.commit()
+        UserModel.tms.commit()      // NOUVEAU
+        SessionModel.tms.commit()   // NOUVEAU
     }
 }
