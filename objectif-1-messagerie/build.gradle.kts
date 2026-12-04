@@ -12,7 +12,9 @@ repositories {
 
 kotlin {
     jvmToolchain(21)
-    compilerOptions { freeCompilerArgs.add("-Xcontext-receivers") }
+    compilerOptions {
+        freeCompilerArgs.add("-Xcontext-receivers")
+    }
 }
 
 dependencies {
