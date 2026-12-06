@@ -1,7 +1,7 @@
 package ai.tambo.foundation.ngoma
 
 import ai.tambo.foundation.ngoma.bridge.AccountBridge
-import ai.tambo.foundation.ngoma.bridge.AccountBridgeMock
+import ai.tambo.foundation.ngoma.bridge.AccountBridgeTm
 import ai.tambo.foundation.ngoma.bridge.MessagingBridge
 import ai.tambo.foundation.ngoma.bridge.MessagingBridgeMock
 import ai.tambo.foundation.ngoma.bridge.VideoBridge
@@ -16,7 +16,7 @@ import androidx.compose.ui.window.rememberWindowState
 
 // Point de bascule mock -> TModeler : remplacer ces trois instances par des implémentations TModeler.
 object Bridges {
-    val account: AccountBridge = AccountBridgeMock()
+    val account: AccountBridge = AccountBridgeTm()
     val messaging: MessagingBridge = MessagingBridgeMock()
     val video: VideoBridge = VideoBridgeMock()
 }
