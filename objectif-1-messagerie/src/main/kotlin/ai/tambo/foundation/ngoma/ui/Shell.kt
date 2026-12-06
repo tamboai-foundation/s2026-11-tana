@@ -16,9 +16,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.tambo.foundation.ngoma.Bridges
 
-/** Identifiant de l'utilisateur connecté dans les mocks (à remplacer par l'utilisateur de la session TModeler). */
-internal const val ME = 1
+/** Identifiant de l'utilisateur connecté (vient de la session : AccountBridgeTm). */
+internal val ME: Int get() = Bridges.account.user.value?.id ?: 0
 
 private enum class Tab(val label: String, val icon: String) {
     Messages("Messages", "💬"),
