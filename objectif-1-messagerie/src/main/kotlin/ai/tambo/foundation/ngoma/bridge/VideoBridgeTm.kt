@@ -88,7 +88,7 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
                         authorId = if (c.author.available()) c.author_._id_.toInt() else 0,
                         text = c.content_,
                         time = c.createdAt_,
-                        parentId = if (c.parentId_ > 0) c.parentId_ else null,
+                        parentId = if (c.parent.available()) c.parent_._id_ else null,   // F1-15 : relation
                         edited = c.edited_,
                         deleted = c.deleted_,
                         likes = likesByComment[c._id_]?.toSet() ?: emptySet(),
@@ -209,7 +209,7 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
             UserModel.tms.get(authorId.toLong())?.let { m.author_ = it }
             m.content_ = cleanText
             m.createdAt_ = now
-            m.parentId_ = parentId ?: 0L
+            if (parentId != null) CommentModel.tms.get(parentId)?.let { m.parent_ = it }   // F1-15 : relation
             m.save()
             savedId = m._id_
         }

@@ -19,13 +19,13 @@ class Comment : TModel<Comment>() {
     @TMignore var content_   by content
     @TMignore var createdAt_ by createdAt
 
-    var parentId = IntField().default(0)         // 0 = commentaire principal
-    var edited   = BoolField().default(false)
-    var deleted  = BoolField().default(false)
+    var parent  = ModelField(Comment::class)     // relation vers le commentaire parent, vide si commentaire principal
+    var edited  = BoolField().default(false)
+    var deleted = BoolField().default(false)
 
-    @TMignore var parentId_ by parentId
-    @TMignore var edited_   by edited
-    @TMignore var deleted_  by deleted
+    @TMignore var parent_  by parent
+    @TMignore var edited_  by edited
+    @TMignore var deleted_ by deleted
 
     companion object { val tms by lazy { Tms(Comment::class) } }
 }
