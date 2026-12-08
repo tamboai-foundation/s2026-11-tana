@@ -1,19 +1,24 @@
 package ai.tambo.foundation.ngoma.bridge
 
 import ai.tambo.foundation.ngoma.models.Conversation as ConversationModel
+import ai.tambo.foundation.ngoma.models.ConversationMember
 import ai.tambo.foundation.ngoma.models.Message as MessageModel
+import ai.tambo.foundation.ngoma.models.Reaction as ReactionModel     // F1-15
 import ai.tambo.foundation.ngoma.models.User as UserModel
 import ai.tambo.tmodeler.field.operation.*
 import ai.tambo.tmodeler.ms.ext.*
 import ai.tambo.tmodeler.scheduler.TGate
 import ai.tambo.tmodeler.scheduler.TmsScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-
-
+import java.util.concurrent.ConcurrentHashMap
 
 class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
 
@@ -23,10 +28,13 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     override val conversations: StateFlow<List<Conversation>> = _conversations
 
-    private val messageFlows = mutableMapOf<Long, MutableStateFlow<List<Message>>>()
+    private val messageFlows = ConcurrentHashMap<Long, MutableStateFlow<List<Message>>>()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {
-        loadFromDb()
+        // F1-16 : à chaque connexion ou déconnexion, on recharge les conversations de l'utilisateur
+        scope.launch { account.user.collect { loadFromDb() } }
     }
 
     private fun flowFor(conversationId: Long): MutableStateFlow<List<Message>> =
@@ -47,38 +55,58 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
         runCatching { runBlocking { done.await() } }
     }
 
-    // Réactions stockées en texte : "👍:2,❤️:1"
-    private fun parseReactions(raw: String): Map<String, Int> {
-        if (raw.isBlank()) return emptyMap()
-        return raw.split(",").mapNotNull { entry ->
-            val parts = entry.split(":")
-            if (parts.size == 2) parts[0] to (parts[1].toIntOrNull() ?: 1) else null
-        }.toMap()
-    }
+    // F1-15 : compte les réactions d'un message par emoji (une ligne Reaction par personne et par emoji)
+    context(TmsScope)
+    private fun countReactions(msg: MessageModel): Map<String, Int> =
+        ReactionModel.tms
+            .build { filter(it.message eq msg).sub(1000) }
+            .map { it.emoji_ }
+            .groupingBy { it }
+            .eachCount()
 
-    private fun formatReactions(map: Map<String, Int>): String =
-        map.entries.joinToString(",") { "${it.key}:${it.value}" }
-
-    // Lit la base au démarrage et remplit les flux observés par les écrans
+    // F1-16 : lit la base et ne garde que les conversations dont l'utilisateur connecté est membre
     private fun loadFromDb() {
+        val userId = me
         runDb {
-            val convList = ConversationModel.tms.all().map { c ->
-                Conversation(
-                    id = c._id_,
-                    title = c.title_,
-                    unread = c.unread_.toInt(),
-                    pinned = c.pinned_,
-                    muted = c.muted_,
-                    archived = c.archived_,
-                )
-            }
+            val user = if (userId == 0) null else UserModel.tms.get(userId.toLong())
+
+            val myMemberships: Map<Long, ConversationMember> =
+                if (user == null) emptyMap()
+                else ConversationMember.tms
+                    .build { filter(it.user eq user) }
+                    .filter { it.conversation.available() }
+                    .associateBy { it.conversation_._id_ }
+
+            val convList = ConversationModel.tms.all()
+                .filter { it._id_ in myMemberships.keys }
+                .map { c ->
+                    val mb = myMemberships[c._id_]
+                    Conversation(
+                        id = c._id_,
+                        title = c.title_,
+                        unread = mb?.unread_?.toInt() ?: 0,
+                        pinned = mb?.pinned_ ?: false,
+                        muted = mb?.muted_ ?: false,
+                        archived = mb?.archived_ ?: false,
+                    )
+                }
             _conversations.value = convList
+            val visible = convList.map { it.id }.toSet()
+
+            // F1-15 : toutes les réactions, regroupées par message puis par emoji
+            val reactionsByMessage = mutableMapOf<Long, MutableMap<String, Int>>()
+            for (r in ReactionModel.tms.all()) {
+                if (!r.message.available()) continue
+                val perEmoji = reactionsByMessage.getOrPut(r.message_._id_) { mutableMapOf() }
+                perEmoji[r.emoji_] = (perEmoji[r.emoji_] ?: 0) + 1
+            }
 
             val msgModels = MessageModel.tms.all()
             val grouped = mutableMapOf<Long, MutableList<Message>>()
             for (m in msgModels) {
                 if (!m.conversation.available()) continue
                 val cid = m.conversation_._id_
+                if (cid !in visible) continue
                 val authorId = if (m.sender.available()) m.sender_._id_.toInt() else 0
                 grouped.getOrPut(cid) { mutableListOf() }.add(
                     Message(
@@ -87,10 +115,10 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
                         authorId = authorId,
                         text = m.content_,
                         time = m.createdAt_,
-                        replyToId = if (m.replyToId_ > 0) m.replyToId_ else null,
+                        replyToId = if (m.replyTo.available()) m.replyTo_._id_ else null,   // F1-15 : relation
                         edited = m.edited_,
                         deleted = m.deleted_,
-                        reactions = parseReactions(m.reactions_),
+                        reactions = reactionsByMessage[m._id_] ?: emptyMap(),
                     )
                 )
             }
@@ -110,15 +138,43 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
 
     // ---------- Création ----------
 
+    context(TmsScope)
+    private fun addMember(conv: ConversationModel, user: UserModel) {
+        val member = ConversationMember()
+        member.conversation_ = conv
+        member.user_ = user
+        member.save()
+    }
+
+    // Discussion directe : on cherche l'autre membre sans jamais deviner.
+    // 1) identifiant ou username égal au titre ; 2) sinon nom égal au titre s'il est unique.
+    context(TmsScope)
+    private fun findDirectContact(title: String, creator: UserModel): UserModel? {
+        val others = UserModel.tms.all().filter { it._id_ != creator._id_ }
+        val byLogin = others.filter {
+            it.identifier_ == title || (it.username_.isNotEmpty() && it.username_ == title)
+        }
+        if (byLogin.size == 1) return byLogin.first()
+        if (byLogin.size > 1) return null
+        val byName = others.filter { it.name_ == title }
+        return if (byName.size == 1) byName.first() else null
+    }
+
     override fun createConversation(title: String): Long {
         val cleanTitle = title.trim()
+        val creatorId = me
+        if (creatorId == 0 || cleanTitle.isEmpty()) return -1L
         var savedId = 0L
         runDb {
-            val m = ConversationModel()
-            m.title_ = cleanTitle
-            m.save()
-            savedId = m._id_
+            val creator = UserModel.tms.get(creatorId.toLong()) ?: return@runDb
+            val conv = ConversationModel()
+            conv.title_ = cleanTitle
+            conv.save()
+            savedId = conv._id_
+            addMember(conv, creator)
+            findDirectContact(cleanTitle, creator)?.let { addMember(conv, it) }
         }
+        if (savedId == 0L) return -1L
         _conversations.update { it + Conversation(id = savedId, title = cleanTitle) }
         flowFor(savedId)
         return savedId
@@ -134,7 +190,8 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
             UserModel.tms.get(authorId.toLong())?.let { m.sender_ = it }
             m.content_ = text
             m.createdAt_ = now
-            m.replyToId_ = replyToId ?: 0L
+            // F1-15 : la réponse est une relation vers le message cité
+            if (replyToId != null) MessageModel.tms.get(replyToId)?.let { m.replyTo_ = it }
             m.save()
             savedId = m._id_
         }
@@ -185,36 +242,54 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
         }
     }
 
+    // F1-15 : réagir ajoute la réaction de l'utilisateur, ou la retire s'il avait déjà cet emoji
     override fun react(messageId: Long, emoji: String) {
-        var updated = ""
+        val userId = me
+        if (userId == 0) return
+        var counts: Map<String, Int> = emptyMap()
+        runDb {
+            val msg = MessageModel.tms.get(messageId) ?: return@runDb
+            val user = UserModel.tms.get(userId.toLong()) ?: return@runDb
+            val mine = ReactionModel.tms
+                .build { filter((it.message eq msg) and (it.user eq user)) }
+                .firstOrNull { it.emoji_ == emoji }
+            if (mine != null) {
+                mine.delete()                                   // déjà réagi avec cet emoji : on le retire
+            } else {
+                val r = ReactionModel()
+                r.message_ = msg
+                r.user_ = user
+                r.emoji_ = emoji
+                r.save()
+            }
+            counts = countReactions(msg)
+        }
         messageFlows.values.forEach { flow ->
             flow.update { msgs ->
-                msgs.map { m ->
-                    if (m.id != messageId) m else {
-                        val next = m.reactions.toMutableMap()
-                        next[emoji] = (next[emoji] ?: 0) + 1
-                        updated = formatReactions(next)
-                        m.copy(reactions = next)
-                    }
-                }
+                msgs.map { if (it.id == messageId) it.copy(reactions = counts) else it }
             }
         }
-        patchMessage(messageId) { it.reactions_ = updated }
     }
 
-    // ---------- Modification des conversations ----------
+    // ---------- Réglages personnels d'une conversation (F1-16) ----------
 
     private fun patchConversation(
         id: Long,
         ui: (Conversation) -> Conversation,
-        db: (ConversationModel) -> Unit,
+        db: (ConversationMember) -> Unit,
     ) {
         _conversations.update { list -> list.map { if (it.id == id) ui(it) else it } }
+        val userId = me
+        if (userId == 0) return
         runDb {
-            val found = ConversationModel.tms.get(id)
-            if (found != null) {
-                db(found)
-                found.update()
+            val conv = ConversationModel.tms.get(id) ?: return@runDb
+            val user = UserModel.tms.get(userId.toLong()) ?: return@runDb
+            val member = ConversationMember.tms
+                .build { filter((it.conversation eq conv) and (it.user eq user)) }
+                .firstOrNull()
+            if (member != null) {
+                db(member)
+                member.update()
             }
         }
     }
