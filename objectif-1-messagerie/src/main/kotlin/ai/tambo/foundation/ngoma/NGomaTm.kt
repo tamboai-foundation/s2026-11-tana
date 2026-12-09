@@ -5,7 +5,7 @@ import ai.tambo.foundation.ngoma.models.User
 import ai.tambo.foundation.ngoma.models.Conversation
 import ai.tambo.foundation.ngoma.models.ConversationMember
 import ai.tambo.foundation.ngoma.models.Message
-import ai.tambo.foundation.ngoma.models.Reaction              // NOUVEAU
+import ai.tambo.foundation.ngoma.models.Reaction
 import ai.tambo.foundation.ngoma.models.Post
 import ai.tambo.foundation.ngoma.models.Comment
 import ai.tambo.foundation.ngoma.models.Like
@@ -17,7 +17,7 @@ import java.io.File
 
 object NGomaTm {
     // Incrémenter pour repartir d'une base vide.
-    const val DB_VERSION = 4
+    const val DB_VERSION = 5   // PR 2 : était 4 (colonne title ajoutée à ConversationMember)
 
     fun start() {
         File("./data/").mkdirs()
@@ -35,7 +35,7 @@ object NGomaTm {
         Conversation.tms.commit()
         ConversationMember.tms.commit()
         Message.tms.commit()
-        Reaction.tms.commit()                                   // NOUVEAU
+        Reaction.tms.commit()
         Post.tms.commit()
         Comment.tms.commit()
         Like.tms.commit()
