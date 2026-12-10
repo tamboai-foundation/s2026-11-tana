@@ -32,3 +32,4 @@ Posez vos questions à votre Team Lead, puis à la formation (contact@tamboai.co
 - Test Git : Opportune Ange Djukom
 - Test Git : Israa Abdelkader
 - Test Git : MUGISHA SEBIRAYI Claude
+- Test Git : Junior Nde
