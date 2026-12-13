@@ -47,6 +47,15 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
         runCatching { runBlocking { done.await() } }
     }
 
+    // Règles d'auteur : vrai si l'utilisateur connecté est l'auteur de la publication / du commentaire
+    context(TmsScope)
+    private fun isPostAuthor(p: PostModel): Boolean =
+        me != 0 && p.author.available() && p.author_._id_ == me.toLong()
+
+    context(TmsScope)
+    private fun isCommentAuthor(c: CommentModel): Boolean =
+        me != 0 && c.author.available() && c.author_._id_ == me.toLong()
+
     // Lit la base au démarrage et remplit les flux observés par les écrans
     private fun loadFromDb() {
         runDb {
@@ -111,6 +120,10 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
         val cleanPath = mediaPath?.trim().orEmpty()
         val now = System.currentTimeMillis()
         val authorId = me
+        // Refusé : personne de connecté, ou ni légende ni média
+        if (authorId == 0 || (cleanCaption.isEmpty() && cleanPath.isEmpty())) {
+            return Post(id = -1L, authorId = authorId, caption = "", mediaPath = "", time = now)
+        }
         var savedId = 0L
         runDb {
             val m = PostModel()
@@ -135,24 +148,29 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
 
     override fun editPost(postId: Long, caption: String) {
         val cleanCaption = caption.trim()
+        var allowed = false
+        runDb {
+            val found = PostModel.tms.get(postId) ?: return@runDb
+            if (!isPostAuthor(found)) return@runDb
+            if (cleanCaption.isEmpty() && found.mediaPath_.isEmpty()) return@runDb   // ni légende ni média
+            found.content_ = cleanCaption
+            found.edited_ = true
+            found.update()
+            allowed = true
+        }
+        if (!allowed) return
         _posts.update { list ->
             list.map { if (it.id == postId) it.copy(caption = cleanCaption, edited = true) else it }
         }
-        runDb {
-            val found = PostModel.tms.get(postId)
-            if (found != null) {
-                found.content_ = cleanCaption
-                found.edited_ = true
-                found.update()
-            }
-        }
     }
 
-    // Supprime la publication ET ses commentaires et likes (cascade)
+    // Supprime la publication ET ses commentaires et likes (cascade), seulement par son auteur
     override fun removePost(postId: Long) {
-        _posts.update { list -> list.filterNot { it.id == postId } }
-        commentFlows.remove(postId)
+        var allowed = false
         runDb {
+            val post = PostModel.tms.get(postId) ?: return@runDb
+            if (!isPostAuthor(post)) return@runDb
+            allowed = true
             for (c in CommentModel.tms.all()) {
                 if (!c.post.available() || c.post_._id_ != postId) continue
                 for (cl in CommentLikeModel.tms.all()) {
@@ -163,37 +181,40 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
             for (l in LikeModel.tms.all()) {
                 if (l.post.available() && l.post_._id_ == postId) l.delete()
             }
-            PostModel.tms.get(postId)?.delete()
+            post.delete()
         }
+        if (!allowed) return
+        _posts.update { list -> list.filterNot { it.id == postId } }
+        commentFlows.remove(postId)
     }
 
+    // Un seul like par utilisateur : c'est la base qui décide (bascule)
     override fun toggleLike(postId: Long) {
         val uid = me
-        var added = false
-        _posts.update { list ->
-            list.map { p ->
-                if (p.id != postId) p else {
-                    val likes = p.likes.toMutableSet()
-                    added = likes.add(uid)
-                    if (!added) likes.remove(uid)
-                    p.copy(likes = likes)
-                }
-            }
-        }
+        if (uid == 0) return
+        var result: Set<Int>? = null
         runDb {
-            val existing = LikeModel.tms.all().firstOrNull { l ->
-                l.post.available() && l.user.available() &&
-                        l.post_._id_ == postId && l.user_._id_ == uid.toLong()
+            val post = PostModel.tms.get(postId) ?: return@runDb
+            val user = UserModel.tms.get(uid.toLong()) ?: return@runDb
+            val mine = LikeModel.tms.all().filter {
+                it.post.available() && it.user.available() &&
+                        it.post_._id_ == postId && it.user_._id_ == uid.toLong()
             }
-            if (added && existing == null) {
+            if (mine.isEmpty()) {
                 val lm = LikeModel()
-                PostModel.tms.get(postId)?.let { lm.post_ = it }
-                UserModel.tms.get(uid.toLong())?.let { lm.user_ = it }
+                lm.post_ = post
+                lm.user_ = user
                 lm.save()
-            } else if (!added && existing != null) {
-                existing.delete()
+            } else {
+                mine.forEach { it.delete() }          // supprime aussi d'éventuels doublons
             }
+            result = LikeModel.tms.all()
+                .filter { it.post.available() && it.user.available() && it.post_._id_ == postId }
+                .map { it.user_._id_.toInt() }
+                .toSet()
         }
+        val likes = result ?: return
+        _posts.update { list -> list.map { if (it.id == postId) it.copy(likes = likes) else it } }
     }
 
     // ---------- Commentaires ----------
@@ -202,6 +223,7 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
         val cleanText = text.trim()
         val now = System.currentTimeMillis()
         val authorId = me
+        if (cleanText.isEmpty() || authorId == 0) return   // contenu vide refusé
         var savedId = 0L
         runDb {
             val m = CommentModel()
@@ -226,65 +248,69 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
 
     override fun editComment(commentId: Long, text: String) {
         val cleanText = text.trim()
+        if (cleanText.isEmpty()) return                 // contenu vide refusé
+        var allowed = false
+        runDb {
+            val found = CommentModel.tms.get(commentId) ?: return@runDb
+            if (!isCommentAuthor(found) || found.deleted_) return@runDb
+            found.content_ = cleanText
+            found.edited_ = true
+            found.update()
+            allowed = true
+        }
+        if (!allowed) return
         commentFlows.values.forEach { flow ->
             flow.update { list ->
                 list.map { if (it.id == commentId) it.copy(text = cleanText, edited = true) else it }
             }
         }
-        runDb {
-            val found = CommentModel.tms.get(commentId)
-            if (found != null) {
-                found.content_ = cleanText
-                found.edited_ = true
-                found.update()
-            }
-        }
     }
 
     override fun removeComment(commentId: Long) {
+        var allowed = false
+        runDb {
+            val found = CommentModel.tms.get(commentId) ?: return@runDb
+            if (!isCommentAuthor(found)) return@runDb
+            found.deleted_ = true
+            found.content_ = ""
+            found.update()
+            allowed = true
+        }
+        if (!allowed) return
         commentFlows.values.forEach { flow ->
             flow.update { list ->
                 list.map { if (it.id == commentId) it.copy(deleted = true, text = "") else it }
-            }
-        }
-        runDb {
-            val found = CommentModel.tms.get(commentId)
-            if (found != null) {
-                found.deleted_ = true
-                found.content_ = ""
-                found.update()
             }
         }
     }
 
     override fun toggleCommentLike(commentId: Long) {
         val uid = me
-        var added = false
-        commentFlows.values.forEach { flow ->
-            flow.update { list ->
-                list.map { c ->
-                    if (c.id != commentId) c else {
-                        val likes = c.likes.toMutableSet()
-                        added = likes.add(uid)
-                        if (!added) likes.remove(uid)
-                        c.copy(likes = likes)
-                    }
-                }
-            }
-        }
+        if (uid == 0) return
+        var result: Set<Int>? = null
         runDb {
-            val existing = CommentLikeModel.tms.all().firstOrNull { cl ->
-                cl.comment.available() && cl.user.available() &&
-                        cl.comment_._id_ == commentId && cl.user_._id_ == uid.toLong()
+            val comment = CommentModel.tms.get(commentId) ?: return@runDb
+            val user = UserModel.tms.get(uid.toLong()) ?: return@runDb
+            val mine = CommentLikeModel.tms.all().filter {
+                it.comment.available() && it.user.available() &&
+                        it.comment_._id_ == commentId && it.user_._id_ == uid.toLong()
             }
-            if (added && existing == null) {
+            if (mine.isEmpty()) {
                 val clm = CommentLikeModel()
-                CommentModel.tms.get(commentId)?.let { clm.comment_ = it }
-                UserModel.tms.get(uid.toLong())?.let { clm.user_ = it }
+                clm.comment_ = comment
+                clm.user_ = user
                 clm.save()
-            } else if (!added && existing != null) {
-                existing.delete()
+            } else {
+                mine.forEach { it.delete() }
             }
+            result = CommentLikeModel.tms.all()
+                .filter { it.comment.available() && it.user.available() && it.comment_._id_ == commentId }
+                .map { it.user_._id_.toInt() }
+                .toSet()
+        }
+        val likes = result ?: return
+        commentFlows.values.forEach { flow ->
+            flow.update { list -> list.map { if (it.id == commentId) it.copy(likes = likes) else it } }
         }
     }
 }

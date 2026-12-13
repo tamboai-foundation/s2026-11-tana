@@ -55,6 +55,11 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
         runCatching { runBlocking { done.await() } }
     }
 
+    // Règle d'auteur : vrai si l'utilisateur connecté est l'expéditeur du message
+    context(TmsScope)
+    private fun isAuthor(msg: MessageModel): Boolean =
+        me != 0 && msg.sender.available() && msg.sender_._id_ == me.toLong()
+
     // Compte les réactions d'un message par emoji (une ligne Reaction par personne et par emoji)
     context(TmsScope)
     private fun countReactions(msg: MessageModel): Map<String, Int> =
@@ -228,6 +233,8 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
 
     // PR 2 : l'envoi ajoute un message non lu pour chacun des autres membres de la conversation
     override fun send(conversationId: Long, text: String, replyToId: Long?) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() || me == 0) return      // contenu vide ou personne de connecté : refusé
         val now = System.currentTimeMillis()
         val authorId = me
         var savedId = 0L
@@ -236,7 +243,7 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
             val m = MessageModel()
             conv?.let { m.conversation_ = it }
             UserModel.tms.get(authorId.toLong())?.let { m.sender_ = it }
-            m.content_ = text
+            m.content_ = cleanText
             m.createdAt_ = now
             if (replyToId != null) MessageModel.tms.get(replyToId)?.let { m.replyTo_ = it }
             m.save()
@@ -257,7 +264,7 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
             id = savedId,
             conversationId = conversationId,
             authorId = authorId,
-            text = text,
+            text = cleanText,
             time = now,
             replyToId = replyToId,
         )
@@ -266,37 +273,41 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
 
     // ---------- Modification des messages ----------
 
-    private fun patchMessage(id: Long, change: (MessageModel) -> Unit) {
-        runDb {
-            val found = MessageModel.tms.get(id)
-            if (found != null) {
-                change(found)
-                found.update()
-            }
-        }
-    }
-
     override fun edit(messageId: Long, text: String) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return                 // contenu vide refusé
+        var allowed = false
+        runDb {
+            val found = MessageModel.tms.get(messageId) ?: return@runDb
+            if (!isAuthor(found) || found.deleted_) return@runDb   // seul l'auteur, et pas un message supprimé
+            found.content_ = cleanText
+            found.edited_ = true
+            found.update()
+            allowed = true
+        }
+        if (!allowed) return
         messageFlows.values.forEach { flow ->
             flow.update { msgs ->
-                msgs.map { if (it.id == messageId) it.copy(text = text, edited = true) else it }
+                msgs.map { if (it.id == messageId) it.copy(text = cleanText, edited = true) else it }
             }
-        }
-        patchMessage(messageId) {
-            it.content_ = text
-            it.edited_ = true
         }
     }
 
     override fun delete(messageId: Long) {
+        var allowed = false
+        runDb {
+            val found = MessageModel.tms.get(messageId) ?: return@runDb
+            if (!isAuthor(found)) return@runDb          // seul l'auteur peut supprimer
+            found.deleted_ = true
+            found.content_ = ""
+            found.update()
+            allowed = true
+        }
+        if (!allowed) return
         messageFlows.values.forEach { flow ->
             flow.update { msgs ->
                 msgs.map { if (it.id == messageId) it.copy(deleted = true, text = "") else it }
             }
-        }
-        patchMessage(messageId) {
-            it.deleted_ = true
-            it.content_ = ""
         }
     }
 
