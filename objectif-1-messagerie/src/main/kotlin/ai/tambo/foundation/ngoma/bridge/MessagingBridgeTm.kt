@@ -226,10 +226,17 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
         return resultId
     }
 
+    // Retrouve un message dans les listes en mémoire (pour vérifier son auteur)
+    private fun findMessage(id: Long): Message? =
+        messageFlows.values.flatMap { it.value }.firstOrNull { it.id == id }
+
     // PR 2 : l'envoi ajoute un message non lu pour chacun des autres membres de la conversation
     override fun send(conversationId: Long, text: String, replyToId: Long?) {
         val now = System.currentTimeMillis()
         val authorId = me
+        // Règles : connecté, message non vide, et membre de la conversation
+        if (authorId == 0 || text.isBlank()) return
+        if (_conversations.value.none { it.id == conversationId }) return
         var savedId = 0L
         runDb {
             val conv = ConversationModel.tms.get(conversationId)
@@ -277,6 +284,9 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
     }
 
     override fun edit(messageId: Long, text: String) {
+        // Règle : seul l'auteur modifie son message, jamais un message supprimé, jamais un texte vide
+        val msg = findMessage(messageId) ?: return
+        if (msg.authorId != me || msg.deleted || text.isBlank()) return
         messageFlows.values.forEach { flow ->
             flow.update { msgs ->
                 msgs.map { if (it.id == messageId) it.copy(text = text, edited = true) else it }
@@ -289,6 +299,9 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
     }
 
     override fun delete(messageId: Long) {
+        // Règle : seul l'auteur supprime son message
+        val msg = findMessage(messageId) ?: return
+        if (msg.authorId != me || msg.deleted) return
         messageFlows.values.forEach { flow ->
             flow.update { msgs ->
                 msgs.map { if (it.id == messageId) it.copy(deleted = true, text = "") else it }
@@ -304,6 +317,9 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
     override fun react(messageId: Long, emoji: String) {
         val userId = me
         if (userId == 0) return
+        // Règle : on ne réagit que dans une conversation dont on est membre
+        val target = findMessage(messageId) ?: return
+        if (_conversations.value.none { it.id == target.conversationId }) return
         var counts: Map<String, Int> = emptyMap()
         runDb {
             val msg = MessageModel.tms.get(messageId) ?: return@runDb
@@ -355,12 +371,21 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
     override fun markRead(conversationId: Long) =
         patchConversation(conversationId, { it.copy(unread = 0) }, { it.unread_ = 0 })
 
+    // Épinglée et archivée s'excluent : épingler désarchive, archiver désépingle
     override fun setPinned(conversationId: Long, value: Boolean) =
-        patchConversation(conversationId, { it.copy(pinned = value) }, { it.pinned_ = value })
+        patchConversation(
+            conversationId,
+            { it.copy(pinned = value, archived = if (value) false else it.archived) },
+            { it.pinned_ = value; if (value) it.archived_ = false },
+        )
 
     override fun setMuted(conversationId: Long, value: Boolean) =
         patchConversation(conversationId, { it.copy(muted = value) }, { it.muted_ = value })
 
     override fun setArchived(conversationId: Long, value: Boolean) =
-        patchConversation(conversationId, { it.copy(archived = value) }, { it.archived_ = value })
+        patchConversation(
+            conversationId,
+            { it.copy(archived = value, pinned = if (value) false else it.pinned) },
+            { it.archived_ = value; if (value) it.pinned_ = false },
+        )
 }
