@@ -133,7 +133,14 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
         return post
     }
 
+    // Retrouve un commentaire dans les listes en mémoire (pour vérifier son auteur)
+    private fun findComment(id: Long): PostComment? =
+        commentFlows.values.flatMap { it.value }.firstOrNull { it.id == id }
+
     override fun editPost(postId: Long, caption: String) {
+        // Règle : seul l'auteur modifie sa publication, légende non vide
+        val target = _posts.value.firstOrNull { it.id == postId } ?: return
+        if (target.authorId != me || caption.isBlank()) return
         val cleanCaption = caption.trim()
         _posts.update { list ->
             list.map { if (it.id == postId) it.copy(caption = cleanCaption, edited = true) else it }
@@ -150,6 +157,9 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
 
     // Supprime la publication ET ses commentaires et likes (cascade)
     override fun removePost(postId: Long) {
+        // Règle : seul l'auteur supprime sa publication
+        val target = _posts.value.firstOrNull { it.id == postId } ?: return
+        if (target.authorId != me) return
         _posts.update { list -> list.filterNot { it.id == postId } }
         commentFlows.remove(postId)
         runDb {
@@ -199,6 +209,9 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
     // ---------- Commentaires ----------
 
     override fun addComment(postId: Long, text: String, parentId: Long?) {
+        // Règles : connecté, commentaire non vide, pas de réponse à un commentaire supprimé
+        if (me == 0 || text.isBlank()) return
+        if (parentId != null && findComment(parentId)?.deleted == true) return
         val cleanText = text.trim()
         val now = System.currentTimeMillis()
         val authorId = me
@@ -225,6 +238,9 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
     }
 
     override fun editComment(commentId: Long, text: String) {
+        // Règle : seul l'auteur modifie son commentaire, jamais un commentaire supprimé ni vide
+        val target = findComment(commentId) ?: return
+        if (target.authorId != me || target.deleted || text.isBlank()) return
         val cleanText = text.trim()
         commentFlows.values.forEach { flow ->
             flow.update { list ->
@@ -242,6 +258,9 @@ class VideoBridgeTm(private val account: AccountBridge) : VideoBridge {
     }
 
     override fun removeComment(commentId: Long) {
+        // Règle : seul l'auteur supprime son commentaire
+        val target = findComment(commentId) ?: return
+        if (target.authorId != me || target.deleted) return
         commentFlows.values.forEach { flow ->
             flow.update { list ->
                 list.map { if (it.id == commentId) it.copy(deleted = true, text = "") else it }
