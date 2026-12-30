@@ -150,13 +150,11 @@ class MessagingBridgeTm(private val account: AccountBridge) : MessagingBridge {
     }
 
     // Discussion directe : on cherche l'autre membre sans jamais deviner.
-    // 1) identifiant ou username égal au titre ; 2) sinon nom égal au titre s'il est unique.
+    // 1) identifiant égal au titre ; 2) sinon nom égal au titre s'il est unique.
     context(TmsScope)
     private fun findDirectContact(title: String, creator: UserModel): UserModel? {
         val others = UserModel.tms.all().filter { it._id_ != creator._id_ }
-        val byLogin = others.filter {
-            it.identifier_ == title || (it.username_.isNotEmpty() && it.username_ == title)
-        }
+        val byLogin = others.filter { it.identifier_ == title }
         if (byLogin.size == 1) return byLogin.first()
         if (byLogin.size > 1) return null
         val byName = others.filter { it.name_ == title }

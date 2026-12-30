@@ -2,6 +2,7 @@ package ai.tambo.foundation.ngoma
 
 import ai.tambo.foundation.ngoma.models.Note
 import ai.tambo.foundation.ngoma.models.User
+import ai.tambo.foundation.ngoma.models.Session
 import ai.tambo.foundation.ngoma.models.Conversation
 import ai.tambo.foundation.ngoma.models.ConversationMember
 import ai.tambo.foundation.ngoma.models.Message
@@ -32,6 +33,7 @@ object NGomaTm {
         )
         Note.tms.commit()
         User.tms.commit()
+        Session.tms.commit()
         Conversation.tms.commit()
         ConversationMember.tms.commit()
         Message.tms.commit()

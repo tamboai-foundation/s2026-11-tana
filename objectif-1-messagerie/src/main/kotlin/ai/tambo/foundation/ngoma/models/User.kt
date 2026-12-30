@@ -7,11 +7,9 @@ import ai.tambo.tmodeler.ms.Tms
 import ai.tambo.tmodeler.field.common.IntField
 
 class User : TModel<User>() {
-    var username = TextField().default("")
     var name     = TextField().default("")
     var bio      = TextField().default("")
 
-    @TMignore var username_ by username
     @TMignore var name_     by name
     @TMignore var bio_      by bio
 
