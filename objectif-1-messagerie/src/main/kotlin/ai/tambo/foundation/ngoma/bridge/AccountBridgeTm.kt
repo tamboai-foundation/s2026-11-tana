@@ -35,11 +35,20 @@ class AccountBridgeTm : AccountBridge {
         _users.update { list.mapNotNull(::toUi) }
     }
 
-    // Mot de passe transformé (jamais en clair)
-    private fun hashPassword(identifier: String, password: String): String =
+    // sécurité : ancien format (SHA-256 de « identifiant:mot de passe »), gardé seulement pour reconnaître
+    // les comptes créés avant le passage à PBKDF2 ; il est réécrit au nouveau format à la première connexion
+    private fun legacyHash(identifier: String, password: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest("$identifier:$password".toByteArray())
             .joinToString("") { "%02x".format(it) }
+
+    // sécurité : vérifie un mot de passe contre l'empreinte enregistrée, nouveau format ou ancien
+    private fun passwordMatches(identifier: String, password: String, stored: String): Boolean =
+        if (PasswordHasher.isModern(stored)) {
+            PasswordHasher.verify(password, stored)
+        } else {
+            MessageDigest.isEqual(stored.toByteArray(), legacyHash(identifier, password).toByteArray())
+        }
 
     override suspend fun restoreSession(): User? {
         val deferred = CompletableDeferred<User?>()
@@ -57,7 +66,6 @@ class AccountBridgeTm : AccountBridge {
     override suspend fun login(identifier: String, password: String): User {
         val deferred = CompletableDeferred<User>()
         val cleanIdentifier = identifier.trim()
-        val hash = hashPassword(cleanIdentifier, password)
 
         TGate.data {
             try {
@@ -67,8 +75,15 @@ class AccountBridgeTm : AccountBridge {
                     .build()
                     .firstOrNull()
 
+                // sécurité : l'empreinte enregistrée contient son propre sel, on la vérifie ici
+                val stored = found?.passwordHash_ ?: ""
                 val ui = toUi(found)
-                if (found != null && ui != null && found.passwordHash_ == hash) {
+                if (found != null && ui != null && passwordMatches(cleanIdentifier, password, stored)) {
+                    // sécurité : un compte à l'ancien format est réécrit au nouveau, maintenant que le mot de passe est connu
+                    if (!PasswordHasher.isModern(stored)) {
+                        found.passwordHash_ = PasswordHasher.hash(password)
+                        found.update()
+                    }
                     _user.update { ui }
                     showUsers(UserModel.tms.all())
                     deferred.complete(ui)
@@ -88,7 +103,8 @@ class AccountBridgeTm : AccountBridge {
         val deferred = CompletableDeferred<User>()
         val cleanName = name.trim().ifBlank { "Moi" }
         val cleanIdentifier = identifier.trim()
-        val hash = hashPassword(cleanIdentifier, password)
+        // sécurité : sel aléatoire neuf, calculé avant d'entrer dans la base
+        val hash = PasswordHasher.hash(password)
 
         TGate.data {
             try {
